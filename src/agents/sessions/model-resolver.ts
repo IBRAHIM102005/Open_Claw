@@ -151,6 +151,12 @@ function buildFallbackModel(
 }
 
 function selectAvailableFallbackModel(availableModels: readonly Model[]): Model | undefined {
+  const azureBackedModel = availableModels.find(
+    (model) => model.provider === "microsoft-foundry" || model.provider === "azure-openai",
+  );
+  if (azureBackedModel) {
+    return azureBackedModel;
+  }
   return (
     availableModels.find(
       (model) => model.provider === DEFAULT_PROVIDER && model.id === DEFAULT_MODEL,

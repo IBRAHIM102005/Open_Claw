@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import type { Api, Model } from "openclaw/plugin-sdk/llm";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   buildOpenAIResponsesParams,
   buildOpenAICompletionsParams,
@@ -25,6 +25,10 @@ type OpenAICompletionsOutput = Parameters<typeof testing.processOpenAICompletion
 type OpenAIResponsesOutput = Parameters<typeof testing.processResponsesStream>[1];
 
 type CapturedStreamEvent = { type?: string; delta?: string };
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
 function createDeepSeekCompletionsModel(): Model<"openai-completions"> {
   return {
@@ -548,6 +552,73 @@ describe("openai transport stream", () => {
     });
   });
 
+  it("normalizes Azure OpenAI Responses base URLs to the v1 Responses endpoint", () => {
+    expect(
+      testing.normalizeAzureOpenAIResponsesBaseUrl(
+        "https://example.openai.azure.com/openai/deployments/gpt-5.4?api-version=preview",
+      ),
+    ).toBe("https://example.openai.azure.com/openai/v1");
+    expect(
+      testing.normalizeAzureOpenAIResponsesBaseUrl("https://example.services.ai.azure.com/"),
+    ).toBe("https://example.services.ai.azure.com/openai/v1");
+    expect(testing.normalizeAzureOpenAIResponsesBaseUrl("https://proxy.example.com/v1/")).toBe(
+      "https://proxy.example.com/v1",
+    );
+  });
+
+  it("resolves Azure OpenAI Responses base URLs from env before model config", () => {
+    const model = createAzureResponsesModel();
+
+    vi.stubEnv("AZURE_OPENAI_RESOURCE_NAME", "resource-one");
+    expect(testing.resolveAzureOpenAIResponsesBaseUrl(model)).toBe(
+      "https://resource-one.openai.azure.com/openai/v1",
+    );
+
+    vi.stubEnv("AZURE_OPENAI_BASE_URL", "https://override.openai.azure.com/openai/");
+    expect(testing.resolveAzureOpenAIResponsesBaseUrl(model)).toBe(
+      "https://override.openai.azure.com/openai/v1",
+    );
+  });
+
+  it("resolves Azure OpenAI Responses base URLs from AZURE_OPENAI_ENDPOINT", () => {
+    const model = createAzureResponsesModel();
+
+    vi.stubEnv("AZURE_OPENAI_ENDPOINT", "https://endpoint.openai.azure.com/");
+
+    expect(testing.resolveAzureOpenAIResponsesBaseUrl(model)).toBe(
+      "https://endpoint.openai.azure.com/openai/v1",
+    );
+  });
+
+  it("rejects non-Azure fallback URLs for Azure OpenAI Responses", () => {
+    expect(() =>
+      testing.resolveAzureOpenAIResponsesBaseUrl({
+        ...createAzureResponsesModel(),
+        baseUrl: "https://api.openai.com/v1",
+      }),
+    ).toThrow("Azure OpenAI Responses base URL must use an Azure OpenAI host");
+  });
+
+  it("uses the Azure deployment name as the Responses model parameter", () => {
+    const model = createAzureResponsesModel();
+
+    vi.stubEnv("AZURE_OPENAI_DEPLOYMENT_NAME_MAP", "gpt-5.4-pro=prod-gpt-54-pro");
+    const deploymentName = testing.resolveAzureDeploymentName(model);
+    const params = testing.buildAzureOpenAIResponsesParams(
+      model,
+      {
+        systemPrompt: "system",
+        messages: [],
+        tools: [],
+      } as never,
+      undefined,
+      deploymentName,
+    );
+
+    expect(params.model).toBe(deploymentName);
+    expect(params.store).toBeUndefined();
+  });
+
   it("preserves configured base URL query params without moving non-Azure headers", () => {
     const config = testing.buildOpenAICompletionsClientConfig(
       {
@@ -847,7 +918,7 @@ describe("openai transport stream", () => {
   });
 
   it("uses a valid Azure API version default when the environment is unset", () => {
-    expect(resolveAzureOpenAIApiVersion({})).toBe("preview");
+    expect(resolveAzureOpenAIApiVersion({})).toBe("v1");
     expect(resolveAzureOpenAIApiVersion({ AZURE_OPENAI_API_VERSION: "2025-01-01-preview" })).toBe(
       "2025-01-01-preview",
     );

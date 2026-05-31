@@ -248,6 +248,87 @@ export function resolveFoundryModelCapabilities(
   };
 }
 
+export function resolveFoundryEnvDeployment(
+  env: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+  return (
+    normalizeOptionalString(env.AZURE_OPENAI_DEPLOYMENT) ??
+    normalizeOptionalString(env.AZURE_OPENAI_DEPLOYMENT_NAME) ??
+    normalizeOptionalString(env.AZURE_OPENAI_MODEL) ??
+    normalizeOptionalString(env.AZURE_OPENAI_MODEL_ID)
+  );
+}
+
+export function resolveFoundryEnvEndpoint(
+  env: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+  return (
+    normalizeOptionalString(env.AZURE_OPENAI_ENDPOINT) ??
+    normalizeOptionalString(env.AZURE_OPENAI_BASE_URL)
+  );
+}
+
+export function hasFoundryEnvApiKey(env: NodeJS.ProcessEnv = process.env): boolean {
+  return Boolean(normalizeOptionalString(env.AZURE_OPENAI_API_KEY));
+}
+
+export function buildFoundryEnvModel(
+  modelId: string,
+  env: NodeJS.ProcessEnv = process.env,
+): ModelProviderConfig["models"][number] | undefined {
+  const deployment = normalizeOptionalString(modelId);
+  const endpoint = resolveFoundryEnvEndpoint(env);
+  if (!deployment || !endpoint || !hasFoundryEnvApiKey(env)) {
+    return undefined;
+  }
+  const configuredApi = isFoundryProviderApi(env.AZURE_OPENAI_API)
+    ? env.AZURE_OPENAI_API
+    : undefined;
+  const modelNameHint =
+    normalizeOptionalString(env.AZURE_OPENAI_MODEL_NAME) ??
+    normalizeOptionalString(env.AZURE_OPENAI_MODEL);
+  const capabilities = resolveFoundryModelCapabilities(
+    deployment,
+    modelNameHint,
+    configuredApi,
+  );
+  return Object.assign(
+    {
+      id: deployment,
+      name: capabilities.modelName,
+      api: capabilities.api,
+      reasoning: false,
+      input: capabilities.input,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextWindow: 128_000,
+      maxTokens: 16_384,
+    },
+    capabilities.compat ? { compat: capabilities.compat } : {},
+  );
+}
+
+export function buildFoundryEnvProviderConfig(
+  modelId: string,
+  env: NodeJS.ProcessEnv = process.env,
+): ModelProviderConfig | undefined {
+  const deployment = normalizeOptionalString(modelId);
+  const endpoint = resolveFoundryEnvEndpoint(env);
+  const model = deployment ? buildFoundryEnvModel(deployment, env) : undefined;
+  if (!deployment || !endpoint || !model) {
+    return undefined;
+  }
+  return {
+    baseUrl: buildFoundryProviderBaseUrl(endpoint, deployment, model.name, model.api),
+    api: model.api,
+    authHeader: false,
+    headers: {
+      "api-key": { source: "env", provider: "default", id: "AZURE_OPENAI_API_KEY" },
+    },
+    apiKey: { source: "env", provider: "default", id: "AZURE_OPENAI_API_KEY" },
+    models: [model],
+  };
+}
+
 export function resolveConfiguredModelNameHint(
   modelId: string,
   modelNameHint?: string | null,

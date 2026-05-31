@@ -10,10 +10,15 @@ import {
   applyFoundryProfileBinding,
   applyFoundryProviderConfig,
   buildFoundryProviderBaseUrl,
+  buildFoundryEnvModel,
+  buildFoundryEnvProviderConfig,
   extractFoundryEndpoint,
+  hasFoundryEnvApiKey,
   isFoundryProviderApi,
   normalizeFoundryEndpoint,
   resolveFoundryModelCapabilities,
+  resolveFoundryEnvDeployment,
+  resolveFoundryEnvEndpoint,
   resolveFoundryTargetProfileId,
 } from "./shared.js";
 
@@ -22,7 +27,70 @@ export function buildMicrosoftFoundryProvider(): ProviderPlugin {
     id: PROVIDER_ID,
     label: "Microsoft Foundry",
     docsPath: "/providers/models",
-    envVars: ["AZURE_OPENAI_API_KEY", "AZURE_OPENAI_ENDPOINT"],
+    envVars: [
+      "AZURE_OPENAI_API_KEY",
+      "AZURE_OPENAI_ENDPOINT",
+      "AZURE_OPENAI_DEPLOYMENT",
+      "AZURE_OPENAI_DEPLOYMENT_NAME",
+      "AZURE_OPENAI_API_VERSION",
+    ],
+    resolveDynamicModel: (ctx) => {
+      if (!ctx.provider || ctx.provider !== PROVIDER_ID) {
+        return undefined;
+      }
+      const envModel = buildFoundryEnvModel(ctx.modelId);
+      if (!envModel) {
+        return undefined;
+      }
+      const providerConfig = ctx.providerConfig?.baseUrl
+        ? ctx.providerConfig
+        : buildFoundryEnvProviderConfig(ctx.modelId);
+      if (!providerConfig?.baseUrl) {
+        return undefined;
+      }
+      return {
+        ...envModel,
+        provider: PROVIDER_ID,
+        baseUrl: providerConfig.baseUrl,
+        headers: { "api-key": process.env.AZURE_OPENAI_API_KEY ?? "" },
+      };
+    },
+    augmentModelCatalog: (ctx) => {
+      const deployment = resolveFoundryEnvDeployment(ctx.env);
+      const envModel = deployment
+        ? buildFoundryEnvModel(deployment, ctx.env)
+        : undefined;
+      if (!envModel) {
+        return [];
+      }
+      return [
+        {
+          provider: PROVIDER_ID,
+          id: envModel.id,
+          name: envModel.name,
+          reasoning: envModel.reasoning,
+          input: envModel.input,
+          contextWindow: envModel.contextWindow,
+          compat: envModel.compat,
+        },
+      ];
+    },
+    buildUnknownModelHint: (ctx) => {
+      if (ctx.provider !== PROVIDER_ID) {
+        return undefined;
+      }
+      if (!resolveFoundryEnvEndpoint(ctx.env)) {
+        return "Set AZURE_OPENAI_ENDPOINT to your Azure OpenAI resource endpoint.";
+      }
+      if (!hasFoundryEnvApiKey(ctx.env)) {
+        return "Set AZURE_OPENAI_API_KEY for Microsoft Foundry API-key auth.";
+      }
+      const deployment = resolveFoundryEnvDeployment(ctx.env);
+      if (!deployment) {
+        return "Set AZURE_OPENAI_DEPLOYMENT to the Azure OpenAI deployment name, or configure agents.defaults.model.primary as microsoft-foundry/<deployment>.";
+      }
+      return `Azure OpenAI deployment ${deployment} is configured from env; use microsoft-foundry/${deployment} as the model ref.`;
+    },
     auth: [entraIdAuthMethod, apiKeyAuthMethod],
     onModelSelected: async (ctx) => {
       const providerConfig = ctx.config.models?.providers?.[PROVIDER_ID];

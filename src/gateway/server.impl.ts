@@ -435,6 +435,10 @@ function formatRuntimeGatewayAuthTokenWarning(): string {
   ].join(" ");
 }
 
+function writeDevRuntimeGatewayAuthToken(token: string): void {
+  process.stderr.write(`[DEBUG][AUTH_TOKEN] gateway.auth.token=${token}\n`);
+}
+
 async function stopTaskRegistryMaintenanceOnDemand(): Promise<void> {
   const { stopTaskRegistryMaintenance } = await import("../tasks/task-registry.maintenance.js");
   stopTaskRegistryMaintenance();
@@ -526,6 +530,11 @@ export type GatewayServerOptions = {
    * reparsing openclaw.json during server startup.
    */
   startupConfigSnapshotRead?: ReadConfigFileSnapshotWithPluginMetadataResult;
+  /**
+   * True for `gateway --dev`; permits local-only startup diagnostics that would
+   * be unsafe in managed or production gateway processes.
+   */
+  devMode?: boolean;
 };
 
 type SetupWizardRunner = NonNullable<GatewayServerOptions["wizardRunner"]>;
@@ -625,6 +634,9 @@ export async function startGatewayServer(
   startupTrace.setConfig(cfgAtStart);
   if (authBootstrap.generatedToken) {
     log.warn(formatRuntimeGatewayAuthTokenWarning());
+    if (opts.devMode === true) {
+      writeDevRuntimeGatewayAuthToken(authBootstrap.generatedToken);
+    }
   }
   const diagnosticsEnabled = isDiagnosticsEnabled(cfgAtStart);
   setDiagnosticsEnabledForProcess(diagnosticsEnabled);

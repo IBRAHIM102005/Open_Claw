@@ -40,6 +40,18 @@ describe("model resolver fallback selection", () => {
     expect(result.model).toBe(productDefault);
   });
 
+  it("prefers configured Azure-backed deployments over the product OpenAI default", async () => {
+    const azure = model("microsoft-foundry", "gpt-4o");
+    const productDefault = model(DEFAULT_PROVIDER, DEFAULT_MODEL);
+    const result = await findInitialModel({
+      scopedModels: [],
+      isContinuing: false,
+      modelRegistry: registry([productDefault, azure]),
+    });
+
+    expect(result.model).toBe(azure);
+  });
+
   it("falls back to registry order instead of core provider defaults", async () => {
     const firstAvailable = model("anthropic", "claude-haiku");
     const result = await restoreModelFromSession(

@@ -4,9 +4,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getAccessTokenResultAsync } from "./cli.js";
 import plugin from "./index.js";
 import { buildFoundryConnectionTest, isValidTenantIdentifier } from "./onboard.js";
+import { applyConfigDefaults } from "./provider-policy-api.js";
 import { resetFoundryRuntimeAuthCaches } from "./runtime.js";
 import {
   buildFoundryAuthResult,
+  buildFoundryEnvProviderConfig,
   normalizeFoundryEndpoint,
   requiresFoundryMaxCompletionTokens,
   supportsFoundryImageInput,
@@ -270,6 +272,7 @@ function mockAzureCliLoginFailure(delayMs?: number) {
 
 describe("microsoft-foundry plugin", () => {
   beforeEach(() => {
+    vi.unstubAllEnvs();
     resetFoundryRuntimeAuthCaches();
     execFileMock.mockReset();
     execFileSyncMock.mockReset();
@@ -639,6 +642,141 @@ describe("microsoft-foundry plugin", () => {
     expect(provider.apiKey).toBe("test-api-key");
     expect(provider.authHeader).toBe(false);
     expect(provider.headers).toEqual({ "api-key": "test-api-key" });
+  });
+
+  it("builds runnable Microsoft Foundry model config from Azure OpenAI env", () => {
+    const env = {
+      AZURE_OPENAI_API_KEY: "test-key",
+      AZURE_OPENAI_ENDPOINT: "https://example.openai.azure.com/",
+      AZURE_OPENAI_DEPLOYMENT: "gpt-4o",
+      AZURE_OPENAI_API: "openai-responses",
+    } as NodeJS.ProcessEnv;
+
+    const providerConfig = buildFoundryEnvProviderConfig("gpt-4o", env);
+
+    expect(providerConfig?.baseUrl).toBe("https://example.openai.azure.com/openai/v1");
+    expect(providerConfig?.api).toBe("openai-responses");
+    expect(providerConfig?.headers).toEqual({
+      "api-key": { source: "env", provider: "default", id: "AZURE_OPENAI_API_KEY" },
+    });
+    expect(providerConfig?.models[0]).toMatchObject({
+      id: "gpt-4o",
+      name: "gpt-4o",
+      api: "openai-responses",
+      input: ["text", "image"],
+    });
+  });
+
+  it("surfaces Azure OpenAI env deployments in the model catalog", async () => {
+    const provider = registerProvider();
+
+    const entries =
+      (await provider.augmentModelCatalog?.({
+        config: {},
+        agentDir: defaultFoundryAgentDir,
+        env: {
+          AZURE_OPENAI_API_KEY: "test-key",
+          AZURE_OPENAI_ENDPOINT: "https://example.openai.azure.com/",
+          AZURE_OPENAI_DEPLOYMENT: "gpt-4o",
+        } as NodeJS.ProcessEnv,
+        entries: [],
+      })) ?? [];
+
+    expect(entries).toEqual([
+      expect.objectContaining({
+        provider: "microsoft-foundry",
+        id: "gpt-4o",
+        name: "gpt-4o",
+        input: ["text", "image"],
+      }),
+    ]);
+  });
+
+  it("promotes valid Azure OpenAI env deployment to the default Foundry model", () => {
+    const result = applyConfigDefaults({
+      config: {},
+      env: {
+        AZURE_OPENAI_API_KEY: "test-key",
+        AZURE_OPENAI_ENDPOINT: "https://example.openai.azure.com/",
+        AZURE_OPENAI_DEPLOYMENT: "gpt-4o",
+      } as NodeJS.ProcessEnv,
+    });
+
+    expect(result?.agents?.defaults?.model).toEqual({
+      primary: "microsoft-foundry/gpt-4o",
+    });
+    expect(result?.models?.providers?.["microsoft-foundry"]).toMatchObject({
+      baseUrl: "https://example.openai.azure.com/openai/v1",
+      api: "openai-responses",
+      models: [expect.objectContaining({ id: "gpt-4o", name: "gpt-4o" })],
+    });
+  });
+
+  it("rewrites a bare Azure deployment primary to Microsoft Foundry when env is valid", () => {
+    const result = applyConfigDefaults({
+      config: { agents: { defaults: { model: { primary: "gpt-4o" } } } },
+      env: {
+        AZURE_OPENAI_API_KEY: "test-key",
+        AZURE_OPENAI_ENDPOINT: "https://example.openai.azure.com/",
+        AZURE_OPENAI_DEPLOYMENT: "gpt-4o",
+      } as NodeJS.ProcessEnv,
+    });
+
+    expect(result?.agents?.defaults?.model).toEqual({
+      primary: "microsoft-foundry/gpt-4o",
+    });
+  });
+
+  it("rewrites misqualified OpenAI Azure deployment primaries to Microsoft Foundry", () => {
+    const result = applyConfigDefaults({
+      config: { agents: { defaults: { model: { primary: "openai-codex/gpt-4o" } } } },
+      env: {
+        AZURE_OPENAI_API_KEY: "test-key",
+        AZURE_OPENAI_ENDPOINT: "https://example.openai.azure.com/",
+        AZURE_OPENAI_DEPLOYMENT: "gpt-4o",
+      } as NodeJS.ProcessEnv,
+    });
+
+    expect(result?.agents?.defaults?.model).toEqual({
+      primary: "microsoft-foundry/gpt-4o",
+    });
+  });
+
+  it("does not override an explicit non-Azure primary", () => {
+    const config = { agents: { defaults: { model: { primary: "anthropic/claude-opus-4-7" } } } };
+    const result = applyConfigDefaults({
+      config,
+      env: {
+        AZURE_OPENAI_API_KEY: "test-key",
+        AZURE_OPENAI_ENDPOINT: "https://example.openai.azure.com/",
+        AZURE_OPENAI_DEPLOYMENT: "gpt-4o",
+      } as NodeJS.ProcessEnv,
+    });
+
+    expect(result).toBeNull();
+  });
+
+  it("resolves env-backed Azure OpenAI deployments as Microsoft Foundry runtime models", () => {
+    vi.stubEnv("AZURE_OPENAI_API_KEY", "test-key");
+    vi.stubEnv("AZURE_OPENAI_ENDPOINT", "https://example.openai.azure.com/");
+    vi.stubEnv("AZURE_OPENAI_DEPLOYMENT", "gpt-4o");
+
+    const provider = registerProvider();
+    const model = provider.resolveDynamicModel?.({
+      provider: "microsoft-foundry",
+      modelId: "gpt-4o",
+      modelRegistry: { models: new Map() },
+    } as never);
+
+    expect(model).toMatchObject({
+      provider: "microsoft-foundry",
+      id: "gpt-4o",
+      name: "gpt-4o",
+      api: "openai-responses",
+      baseUrl: "https://example.openai.azure.com/openai/v1",
+      headers: { "api-key": "test-key" },
+      input: ["text", "image"],
+    });
   });
 
   it("uses the minimum supported response token count for GPT-5 connection tests", () => {

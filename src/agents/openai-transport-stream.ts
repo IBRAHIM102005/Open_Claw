@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import OpenAI, { AzureOpenAI } from "openai";
+import OpenAI from "openai";
 import type { ChatCompletionChunk } from "openai/resources/chat/completions.js";
 import type {
   FunctionTool,
@@ -77,7 +77,7 @@ import {
   sanitizeTransportPayloadText,
 } from "./transport-stream-shared.js";
 
-const DEFAULT_AZURE_OPENAI_API_VERSION = "preview";
+const DEFAULT_AZURE_OPENAI_API_VERSION = "v1";
 const OPENAI_CODEX_RESPONSES_EMPTY_INPUT_TEXT = " ";
 const GEMINI_THOUGHT_SIGNATURE_VALIDATOR_SKIP = "skip_thought_signature_validator";
 const AZURE_RESPONSES_FIRST_EVENT_TIMEOUT_MS = 30_000;
@@ -2161,16 +2161,19 @@ export function createAzureOpenAIResponsesTransportStreamFn(): StreamFn {
         timestamp: Date.now(),
       };
       try {
-        const apiKey = options?.apiKey || getEnvApiKey(model.provider) || "";
+        const apiKey =
+          options?.apiKey || getEnvApiKey(model.provider) || process.env.AZURE_OPENAI_API_KEY || "";
         const turnState = resolveProviderTransportTurnState(model, {
           sessionId: options?.sessionId,
           turnId: randomUUID(),
           attempt: 1,
           transport: "stream",
         });
+        const azureBaseUrl = resolveAzureOpenAIResponsesBaseUrl(model);
         const client = createAzureOpenAIClient(
           model,
           context,
+          azureBaseUrl,
           apiKey,
           options?.headers,
           turnState?.headers,
@@ -2207,7 +2210,7 @@ export function createAzureOpenAIResponsesTransportStreamFn(): StreamFn {
         emitModelTransportDebug(
           log,
           `[responses] start provider=${model.provider} api=${model.api} model=${model.id} ` +
-            `baseUrl=${formatModelTransportDebugBaseUrl(model.baseUrl)} timeoutMs=${safeDebugValue(requestOptions?.timeout)} ` +
+            `baseUrl=${formatModelTransportDebugBaseUrl(azureBaseUrl)} timeoutMs=${safeDebugValue(requestOptions?.timeout)} ` +
             `apiKey=${apiKey ? "present" : "missing"} ${summarizeResponsesPayload(params)}`,
         );
         const responseStream = (await client.responses.create(
@@ -2248,8 +2251,63 @@ export function createAzureOpenAIResponsesTransportStreamFn(): StreamFn {
   };
 }
 
-function normalizeAzureBaseUrl(baseUrl: string): string {
-  return baseUrl.replace(/\/+$/, "");
+function normalizeAzureOpenAIResponsesBaseUrl(baseUrl: string): string {
+  const trimmed = baseUrl.trim().replace(/\/+$/, "");
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error(`Invalid Azure OpenAI Responses base URL: ${baseUrl}`);
+  }
+
+  if (isAzureOpenAICompatibleHost(parsed.hostname.toLowerCase())) {
+    parsed.pathname = "/openai/v1";
+    parsed.search = "";
+    parsed.hash = "";
+  }
+
+  return parsed.toString().replace(/\/+$/, "");
+}
+
+function buildAzureOpenAIResponsesBaseUrlFromResource(resourceName: string): string {
+  const resource = resourceName.trim();
+  if (!resource) {
+    throw new Error("Azure OpenAI resource name cannot be empty.");
+  }
+  return `https://${resource}.openai.azure.com/openai/v1`;
+}
+
+function resolveAzureOpenAIResponsesBaseUrl(model: Model): string {
+  const explicitBaseUrl = process.env.AZURE_OPENAI_BASE_URL?.trim();
+  const endpoint = process.env.AZURE_OPENAI_ENDPOINT?.trim();
+  const resourceName = process.env.AZURE_OPENAI_RESOURCE_NAME?.trim();
+  const baseUrl = explicitBaseUrl
+    ? explicitBaseUrl
+    : endpoint
+      ? endpoint
+      : resourceName
+        ? buildAzureOpenAIResponsesBaseUrlFromResource(resourceName)
+        : model.baseUrl;
+
+  if (!baseUrl?.trim()) {
+    throw new Error(
+      "Azure OpenAI Responses base URL is required. Set AZURE_OPENAI_ENDPOINT, AZURE_OPENAI_BASE_URL, or AZURE_OPENAI_RESOURCE_NAME, or configure the model baseUrl.",
+    );
+  }
+
+  const normalizedBaseUrl = normalizeAzureOpenAIResponsesBaseUrl(baseUrl);
+  try {
+    const parsed = new URL(normalizedBaseUrl);
+    if (isAzureOpenAICompatibleHost(parsed.hostname.toLowerCase())) {
+      return normalizedBaseUrl;
+    }
+  } catch {
+    // normalizeAzureOpenAIResponsesBaseUrl already validates URL shape.
+  }
+
+  throw new Error(
+    "Azure OpenAI Responses base URL must use an Azure OpenAI host such as https://{resource}.openai.azure.com/openai/v1.",
+  );
 }
 
 function resolveAzureDeploymentName(model: Model): string {
@@ -2268,16 +2326,26 @@ function resolveAzureDeploymentName(model: Model): string {
 function createAzureOpenAIClient(
   model: Model,
   context: Context,
+  baseUrl: string,
   apiKey: string,
   optionHeaders?: Record<string, string>,
   turnHeaders?: Record<string, string>,
 ) {
-  return new AzureOpenAI({
+  if (!apiKey) {
+    throw new Error(
+      `Azure OpenAI API key is required for provider ${model.provider}. Set AZURE_OPENAI_API_KEY or configure a Microsoft Foundry auth profile.`,
+    );
+  }
+  const defaultHeaders = {
+    ...buildOpenAIClientHeaders(model, context, optionHeaders, turnHeaders),
+    "api-key": apiKey,
+  };
+
+  return new OpenAI({
     apiKey,
-    apiVersion: resolveAzureOpenAIApiVersion(),
     dangerouslyAllowBrowser: true,
-    defaultHeaders: buildOpenAIClientHeaders(model, context, optionHeaders, turnHeaders),
-    baseURL: normalizeAzureBaseUrl(model.baseUrl),
+    defaultHeaders,
+    baseURL: baseUrl,
     fetch: buildGuardedModelFetch(model),
     ...buildOpenAISdkClientOptions(model),
   });
@@ -3685,6 +3753,7 @@ function mapStopReason(reason: string | null) {
 export const testing = {
   assertCodeModeResponsesToolSurface,
   buildOpenAIClientHeaders,
+  buildAzureOpenAIResponsesParams,
   buildOpenAISdkClientOptions,
   buildOpenAISdkRequestOptions,
   createAzureOpenAIClient,
@@ -3699,7 +3768,10 @@ export const testing = {
   buildResponsesFailedNoDetailsObservation,
   buildOpenAIResponsesReasoningReplayMetadata,
   normalizeResponsesFailedEvent,
+  normalizeAzureOpenAIResponsesBaseUrl,
   prepareOpenAIResponsesReasoningItemForReplay,
+  resolveAzureOpenAIResponsesBaseUrl,
+  resolveAzureDeploymentName,
   stripResponsesRequestEncryptedContent,
   tagOpenAIResponsesReasoningReplayItem,
   summarizeResponsesFailedNoDetailsObservation,

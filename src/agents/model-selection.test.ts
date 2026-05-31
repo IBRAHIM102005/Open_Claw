@@ -1680,6 +1680,29 @@ describe("model-selection", () => {
       expect(result).toEqual({ provider: "anthropic", model: "claude-opus-4-6" });
     });
 
+    it("uses Azure-backed configured provider before OpenAI fallback defaults", () => {
+      const cfg = {
+        models: {
+          providers: {
+            openai: {
+              models: [{ id: "gpt-5.5" }],
+            },
+            "microsoft-foundry": {
+              models: [{ id: "gpt-4o" }],
+            },
+          },
+        },
+      } as OpenClawConfig;
+
+      const result = resolveConfiguredModelRef({
+        cfg,
+        defaultProvider: "openai",
+        defaultModel: "gpt-5.5",
+      });
+
+      expect(result).toEqual({ provider: "microsoft-foundry", model: "gpt-4o" });
+    });
+
     it("should fall back to the configured default provider and warn if provider is missing for non-alias", async () => {
       const warnLogs = createWarnLogCapture("openclaw-model-selection-test");
       try {

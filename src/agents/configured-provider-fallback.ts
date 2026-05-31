@@ -5,6 +5,16 @@ type ProviderModelRef = {
   model: string;
 };
 
+const PREFERRED_CONFIGURED_PROVIDER_FALLBACKS = ["microsoft-foundry", "azure-openai"] as const;
+
+function firstModelRef(provider: string, providerCfg: unknown): ProviderModelRef | null {
+  const models = (providerCfg as { models?: Array<{ id?: string }> } | undefined)?.models;
+  if (!Array.isArray(models) || !models[0]?.id) {
+    return null;
+  }
+  return { provider, model: models[0].id };
+}
+
 export function resolveConfiguredProviderFallback(params: {
   cfg: Pick<OpenClawConfig, "models">;
   defaultProvider: string;
@@ -13,6 +23,15 @@ export function resolveConfiguredProviderFallback(params: {
   const configuredProviders = params.cfg.models?.providers;
   if (!configuredProviders || typeof configuredProviders !== "object") {
     return null;
+  }
+  for (const preferredProvider of PREFERRED_CONFIGURED_PROVIDER_FALLBACKS) {
+    const preferredRef = firstModelRef(
+      preferredProvider,
+      configuredProviders[preferredProvider],
+    );
+    if (preferredRef) {
+      return preferredRef;
+    }
   }
   const defaultProviderConfig = configuredProviders[params.defaultProvider];
   const defaultModel = params.defaultModel?.trim();
@@ -35,9 +54,5 @@ export function resolveConfiguredProviderFallback(params: {
     return null;
   }
   const [provider, providerCfg] = availableProvider;
-  const models = providerCfg.models;
-  if (!Array.isArray(models) || !models[0]?.id) {
-    return null;
-  }
-  return { provider, model: models[0].id };
+  return firstModelRef(provider, providerCfg);
 }

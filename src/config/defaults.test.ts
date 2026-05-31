@@ -9,6 +9,7 @@ import {
   applyAgentDefaults,
   applyContextPruningDefaults,
   applyCronDefaults,
+  applyModelDefaults,
   applyMessageDefaults,
 } from "./defaults.js";
 
@@ -29,6 +30,9 @@ describe("config defaults", () => {
     mocks.applyProviderConfigDefaultsForConfig.mockReset();
     vi.stubEnv("ANTHROPIC_API_KEY", "");
     vi.stubEnv("ANTHROPIC_OAUTH_TOKEN", "");
+    vi.stubEnv("AZURE_OPENAI_API_KEY", "");
+    vi.stubEnv("AZURE_OPENAI_ENDPOINT", "");
+    vi.stubEnv("AZURE_OPENAI_DEPLOYMENT", "");
   });
 
   afterEach(() => {
@@ -89,6 +93,39 @@ describe("config defaults", () => {
     const [[defaultsParams]] = mocks.applyProviderConfigDefaultsForConfig.mock
       .calls as unknown as Array<[{ manifestRegistry?: unknown }]>;
     expect(defaultsParams.manifestRegistry).toBe(manifestRegistry);
+  });
+
+  it("applies Microsoft Foundry defaults when Azure OpenAI env config is complete", () => {
+    vi.stubEnv("AZURE_OPENAI_API_KEY", "test-key");
+    vi.stubEnv("AZURE_OPENAI_ENDPOINT", "https://example.openai.azure.com/");
+    vi.stubEnv("AZURE_OPENAI_DEPLOYMENT", "gpt-4o");
+    const cfg = {};
+    const nextCfg = {
+      agents: {
+        defaults: {
+          model: { primary: "microsoft-foundry/gpt-4o" },
+        },
+      },
+    };
+    mocks.applyProviderConfigDefaultsForConfig.mockReturnValue(nextCfg);
+
+    const manifestRegistry = { plugins: [] };
+    expect(applyModelDefaults(cfg as never, { manifestRegistry })).toMatchObject(nextCfg);
+    expect(mocks.applyProviderConfigDefaultsForConfig).toHaveBeenCalledWith({
+      provider: "microsoft-foundry",
+      config: cfg,
+      env: process.env,
+      manifestRegistry,
+    });
+  });
+
+  it("does not apply Microsoft Foundry defaults for incomplete Azure OpenAI env config", () => {
+    vi.stubEnv("AZURE_OPENAI_API_KEY", "test-key");
+    vi.stubEnv("AZURE_OPENAI_DEPLOYMENT", "gpt-4o");
+
+    const cfg = {};
+    expect(applyModelDefaults(cfg as never)).toBe(cfg);
+    expect(mocks.applyProviderConfigDefaultsForConfig).not.toHaveBeenCalled();
   });
 
   it("defaults ackReactionScope without deriving other message fields", () => {

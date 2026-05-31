@@ -58,6 +58,17 @@ const MISTRAL_SAFE_MAX_TOKENS_BY_MODEL = {
   "pixtral-large-latest": 32_768,
 } as const;
 
+function hasAzureOpenAIDefaultSignal(env: NodeJS.ProcessEnv): boolean {
+  return Boolean(
+    env.AZURE_OPENAI_API_KEY?.trim() &&
+      (env.AZURE_OPENAI_ENDPOINT?.trim() || env.AZURE_OPENAI_BASE_URL?.trim()) &&
+      (env.AZURE_OPENAI_DEPLOYMENT?.trim() ||
+        env.AZURE_OPENAI_DEPLOYMENT_NAME?.trim() ||
+        env.AZURE_OPENAI_MODEL?.trim() ||
+        env.AZURE_OPENAI_MODEL_ID?.trim()),
+  );
+}
+
 type ModelDefinitionLike = Partial<ModelDefinitionConfig> &
   Pick<ModelDefinitionConfig, "id" | "name">;
 
@@ -150,8 +161,15 @@ export function applyModelDefaults(
   cfg: OpenClawConfig,
   options: ProviderPolicyDefaultsOptions = {},
 ): OpenClawConfig {
-  let mutated = false;
-  let nextCfg = cfg;
+  let nextCfg = hasAzureOpenAIDefaultSignal(process.env)
+    ? (applyProviderConfigDefaultsForConfig({
+        provider: "microsoft-foundry",
+        config: cfg,
+        env: process.env,
+        manifestRegistry: options.manifestRegistry,
+      }) ?? cfg)
+    : cfg;
+  let mutated = nextCfg !== cfg;
 
   const providerConfig = nextCfg.models?.providers;
   if (providerConfig) {

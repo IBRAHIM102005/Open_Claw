@@ -260,6 +260,7 @@ describe("gateway run option collisions", () => {
     return callArg(startGatewayServer, index, 1) as {
       auth?: { mode?: string; token?: string; password?: string };
       bind?: string;
+      devMode?: boolean;
       startupConfigSnapshotRead?: { snapshot?: Record<string, unknown> };
       startupStartedAt?: number;
     };
@@ -380,6 +381,15 @@ describe("gateway run option collisions", () => {
     const options = gatewayStartOptions();
     expect(options.bind).toBe("loopback");
     expect(options.startupConfigSnapshotRead).toEqual({ snapshot: configState.snapshot });
+  });
+
+  it("forwards dev mode to gateway startup", async () => {
+    await withEnvAsync(withoutGatewayAuthEnv, async () => {
+      await runGatewayCli(["gateway", "run", "--dev", "--allow-unconfigured"]);
+    });
+
+    expect(ensureDevGatewayConfig).toHaveBeenCalledWith({ reset: false });
+    expect(gatewayStartOptions().devMode).toBe(true);
   });
 
   it("allows authless auto startup when it resolves to loopback", async () => {
